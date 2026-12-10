@@ -562,3 +562,6 @@ static Microsoft.Maui.Controls.StyleSheets.StyleSheet.IsCompiledEnhancedCssEnabl
 ~Microsoft.Maui.Controls.StyleSheets.CompiledCssRule.Media.get -> string
 static Microsoft.Maui.Controls.StyleSheets.StyleSheet.CreateCompiledEnhancedCss(Microsoft.Maui.Controls.StyleSheets.CompiledCssRule![]! rules, string! css) -> Microsoft.Maui.Controls.StyleSheets.StyleSheet!
 static Microsoft.Maui.Controls.StyleSheets.StyleSheet.RegisterCompiledEnhancedCss(System.Reflection.Assembly! assembly, string! resourcePath, System.Func<Microsoft.Maui.Controls.StyleSheets.CompiledCssRule![]!>! rules, string![]! imports) -> void
+Microsoft.Maui.Controls.CheckBox.Content.get -> object?
+Microsoft.Maui.Controls.CheckBox.Content.set -> void
+static readonly Microsoft.Maui.Controls.CheckBox.ContentProperty -> Microsoft.Maui.Controls.BindableProperty!
