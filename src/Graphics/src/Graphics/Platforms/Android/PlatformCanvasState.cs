@@ -24,6 +24,7 @@ namespace Microsoft.Maui.Graphics.Platform
 		private bool _fontPaintIsValid;
 		private bool _fontPaintWasCleared;
 		private float _fontSize = 10f;
+		private bool _fontSizeIsSet;
 		private float _textSize;
 		private bool _textSizeIsSet;
 		private float _scaleX = 1;
@@ -71,6 +72,7 @@ namespace Microsoft.Maui.Graphics.Platform
 
 			_font = prototype._font;
 			_fontSize = prototype._fontSize;
+			_fontSizeIsSet = prototype._fontSizeIsSet;
 			_textSize = prototype._textSize;
 			_textSizeIsSet = prototype._textSizeIsSet;
 			_strokeWidth = prototype._strokeWidth;
@@ -296,6 +298,7 @@ namespace Microsoft.Maui.Graphics.Platform
 			set
 			{
 				_fontSize = value;
+				_fontSizeIsSet = true;
 				SetTextSize(_fontSize * _scaleX);
 			}
 		}
@@ -596,13 +599,35 @@ namespace Microsoft.Maui.Graphics.Platform
 			return true;
 		}
 
+		internal bool UsesDefaultTextSize => !_textSizeIsSet;
+
 		public void SetScale(float sx, float sy)
 		{
-			_scaleX = _scaleX * sx;
-			_scaleY = _scaleY * sy;
-
+			_scaleX *= sx;
+			_scaleY *= sy;
 			SetStrokeWidth(StrokeSize * _scaleX);
 			SetTextSize(_fontSize * _scaleX);
+		}
+
+		internal void SetAbsoluteScale(float sx, float sy, bool baseUsesDefaultTextSize)
+		{
+			_scaleY = sy;
+			if (_scaleX != sx)
+			{
+				_scaleX = sx;
+				SetStrokeWidth(StrokeSize * _scaleX);
+			}
+
+			if (_fontSizeIsSet || !baseUsesDefaultTextSize)
+			{
+				SetTextSize(_fontSize * _scaleX);
+			}
+			else if (_textSizeIsSet)
+			{
+				_textSizeIsSet = false;
+				if (_fontPaintIsValid)
+					_fontPaint.TextSize = DefaultPaints.Font.TextSize;
+			}
 		}
 
 		public void Reset(global::Android.Graphics.Paint aFontPaint, global::Android.Graphics.Paint aFillPaint, global::Android.Graphics.Paint aStrokePaint)
@@ -620,6 +645,7 @@ namespace Microsoft.Maui.Graphics.Platform
 			_strokePaintIsValid = true;
 
 			_textSizeIsSet = false;
+			_fontSizeIsSet = false;
 			_strokeWidthIsSet = false;
 			_fontPaintWasCleared = false;
 			_fillPaintWasCleared = false;
