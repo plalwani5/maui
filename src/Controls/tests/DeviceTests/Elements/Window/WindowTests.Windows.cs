@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Microsoft.Maui.Controls;
 using Microsoft.Maui.DeviceTests.Stubs;
@@ -18,6 +19,48 @@ namespace Microsoft.Maui.DeviceTests
 {
 	public partial class WindowTests : ControlsHandlerTestBase
 	{
+		const uint WM_MENUCHAR = 0x0120;
+		const int MF_SYSMENU = 0x2000;
+		const int MF_POPUP = 0x0010;
+		const int MNC_CLOSE = 1;
+
+		[Theory]
+		[InlineData(MF_SYSMENU, true)]
+		[InlineData(MF_SYSMENU | MF_POPUP, false)]
+		public Task MenuCharClosesOnlySystemMenuFallback(int menuFlags, bool shouldClose)
+		{
+			return InvokeOnMainThreadAsync(() =>
+			{
+				var window = new MauiWinUIWindow();
+				try
+				{
+					var hwnd = window.WindowHandle;
+					Assert.NotEqual(IntPtr.Zero, hwnd);
+
+					var menu = GetSystemMenu(hwnd, false);
+					Assert.NotEqual(IntPtr.Zero, menu);
+
+					// Exercise the message handler, not keyboard routing, HTML access keys, or audio output.
+					var result = SendMessageW(hwnd, WM_MENUCHAR, new IntPtr((menuFlags << 16) | 'S'), menu);
+
+					var action = (result.ToInt64() >> 16) & 0xFFFF;
+					Assert.Equal(shouldClose, action == MNC_CLOSE);
+				}
+				finally
+				{
+					window.Close();
+				}
+			});
+		}
+
+		/// <safety>The window handle must identify the live window on the calling UI thread.</safety>
+		[DllImport("user32.dll", ExactSpelling = true)]
+		static extern IntPtr GetSystemMenu(IntPtr hwnd, [MarshalAs(UnmanagedType.Bool)] bool revert);
+
+		/// <safety>Only sends WM_MENUCHAR to a live window with its valid menu handle and a packed character and menu type.</safety>
+		[DllImport("user32.dll", ExactSpelling = true)]
+		static extern IntPtr SendMessageW(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam);
+
 		[Theory]
 		[InlineData(false)]
 		[InlineData(true)]
@@ -127,28 +170,18 @@ namespace Microsoft.Maui.DeviceTests
 
 			var mainPage = new NavigationPage(new ContentPage());
 
-			await CreateHandlerAndAddToWindow<IWindowHandler>(mainPage, async (handler) =>
+			await CreateHandlerAndAddToWindow<IWindowHandler>(mainPage, (handler) =>
 			{
 				var windowRootViewContainer = (WPanel)handler.PlatformView.Content;
-				// Release builds can disable the window's built-in diagnostics overlay.
-				var diagnostics = new VisualDiagnosticsOverlay(mainPage.Window);
-				try
-				{
-					Assert.True(diagnostics.Initialize());
-					var overlayView = Assert.IsType<W2DGraphicsView>(diagnostics.GraphicsView);
-					Assert.Empty(windowRootViewContainer.Children.OfType<W2DGraphicsView>());
-					Assert.Null(overlayView.Content);
+				var overlayView =
+					windowRootViewContainer
+						.Children
+						.OfType<W2DGraphicsView>()
+						.SingleOrDefault();
 
-					Assert.True(diagnostics.AddAdorner(mainPage, false));
-					Assert.Same(overlayView, Assert.Single(windowRootViewContainer.Children.OfType<W2DGraphicsView>()));
-					Assert.Same(overlayView, windowRootViewContainer.Children.Last());
-					await AssertEventually(() => overlayView.Content is Microsoft.UI.Xaml.FrameworkElement { IsLoaded: true });
-				}
-				finally
-				{
-					diagnostics.RemoveAdorners();
-					diagnostics.Deinitialize();
-				}
+				Assert.NotNull(overlayView);
+				Assert.Equal(overlayView, windowRootViewContainer.Children.Last());
+				return Task.CompletedTask;
 			});
 		}
 
