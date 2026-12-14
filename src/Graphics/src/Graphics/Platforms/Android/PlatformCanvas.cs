@@ -14,6 +14,10 @@ namespace Microsoft.Maui.Graphics.Platform
 		private Shader _shader;
 
 		private Matrix _shaderMatrix;
+		private Matrix _baseMatrix;
+		private float _baseScaleX = 1;
+		private float _baseScaleY = 1;
+		private bool _baseUsesDefaultTextSize = true;
 
 		// Scratch objects reused by the drawing calls instead of creating a Java object for each call.
 		private global::Android.Graphics.RectF _scratchDestRect;
@@ -49,6 +53,8 @@ namespace Microsoft.Maui.Graphics.Platform
 
 		public override void Dispose()
 		{
+			_baseMatrix?.Dispose();
+			_baseMatrix = null;
 			_platformPathIsValid = false;
 			_platformPath?.Dispose();
 			_platformPath = null;
@@ -89,6 +95,10 @@ namespace Microsoft.Maui.Graphics.Platform
 				_canvas = null;
 				ResetState();
 				_canvas = value;
+				if (value is not null)
+				{
+					CaptureBaseTransform();
+				}
 			}
 		}
 
@@ -821,6 +831,31 @@ namespace Microsoft.Maui.Graphics.Platform
 #pragma warning restore CS0618 // getMatrix() method deprecated
 			matrix.PostConcat(transform.AsMatrix());
 			_canvas.Matrix = matrix;
+		}
+
+		protected override void PlatformSetTransform(Matrix3x2 transform)
+		{
+			var canvas = _canvas ?? throw new InvalidOperationException("No Android canvas is attached.");
+			using var matrix = transform.AsMatrix();
+			matrix.PostConcat(_baseMatrix);
+			canvas.Matrix = matrix;
+
+			// The native matrix applies the new scale; paint sizes should only keep the base scale.
+			CurrentState.SetAbsoluteScale(_baseScaleX, _baseScaleY, _baseUsesDefaultTextSize);
+		}
+
+		internal override void PlatformCaptureBaseTransform()
+		{
+			if (_canvas is not null)
+			{
+#pragma warning disable CS0618 // Android Canvas.GetMatrix is deprecated.
+				_canvas.GetMatrix(_baseMatrix ??= new Matrix());
+#pragma warning restore CS0618
+			}
+
+			_baseScaleX = CurrentState.ScaleX;
+			_baseScaleY = CurrentState.ScaleY;
+			_baseUsesDefaultTextSize = CurrentState.UsesDefaultTextSize;
 		}
 
 		public override void SaveState()

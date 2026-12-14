@@ -1,5 +1,6 @@
 #if ANDROID
 using System;
+using System.Numerics;
 using Android.Graphics;
 using Microsoft.Maui.Graphics.Platform;
 using Xunit;
@@ -16,6 +17,69 @@ public class PlatformCanvasTests
 
 	// A new state's font paint keeps TextPaint's default size until a font size is set.
 	static readonly float DefaultTextSize = new global::Android.Text.TextPaint().TextSize;
+
+	[Fact]
+	public void ConcatenatingTranslationMovesTheDrawingRight()
+	{
+		using var bitmap = Bitmap.CreateBitmap(8, 8, Bitmap.Config.Argb8888);
+		using var androidCanvas = new Canvas(bitmap);
+		using var canvas = new PlatformCanvas { Canvas = androidCanvas };
+
+		canvas.ConcatenateTransform(Matrix3x2.CreateTranslation(4, 0));
+		canvas.FillColor = Colors.Red;
+		canvas.FillRectangle(1, 1, 2, 2);
+
+		Assert.Equal(Red, bitmap.GetPixel(5, 1));
+		Assert.Equal(Transparent, bitmap.GetPixel(1, 5));
+	}
+
+	[Fact]
+	public void SettingAndResettingTransformPreservesClipStylesAndSavedTransform()
+	{
+		using var bitmap = Bitmap.CreateBitmap(30, 24, Bitmap.Config.Argb8888);
+		using var androidCanvas = new Canvas(bitmap);
+		androidCanvas.Translate(2, 1);
+		using var platformCanvas = new StateExposingCanvas { Canvas = androidCanvas };
+		var canvas = new ScalingCanvas(platformCanvas);
+		canvas.Scale(2, 2);
+		platformCanvas.CaptureBaseTransform();
+		canvas.CaptureBaseTransform();
+
+		canvas.ClipRectangle(0, 0, 9, 10);
+		canvas.FillColor = Colors.Red;
+		canvas.StrokeColor = Colors.Blue;
+		canvas.StrokeSize = 2;
+		canvas.FontSize = 12;
+
+		canvas.Translate(5, 0);
+		canvas.Scale(2, 2);
+		canvas.SaveState();
+		canvas.SetTransform(Matrix3x2.CreateTranslation(3, 1));
+		canvas.FillRectangle(0, 0, 10, 1);
+		Assert.Equal(4f, platformCanvas.State.StrokePaintWithAlpha.StrokeWidth);
+		Assert.Equal(24f, platformCanvas.State.FontPaint.TextSize);
+
+		canvas.Scale(2, 2);
+		canvas.ResetTransform();
+		canvas.FillRectangle(0, 3, 10, 1);
+		canvas.DrawLine(2, 8, 6, 8);
+		Assert.Equal(24f, platformCanvas.State.FontPaint.TextSize);
+
+		Assert.True(canvas.RestoreState());
+		Assert.Equal(8f, platformCanvas.State.StrokePaintWithAlpha.StrokeWidth);
+		Assert.Equal(48f, platformCanvas.State.FontPaint.TextSize);
+		canvas.FillRectangle(0, 3, 1, 1);
+
+		Assert.Equal(Red, bitmap.GetPixel(9, 4));
+		Assert.Equal(Transparent, bitmap.GetPixel(7, 4));
+		Assert.Equal(Transparent, bitmap.GetPixel(20, 4));
+		Assert.Equal(Red, bitmap.GetPixel(3, 8));
+		Assert.Equal(Transparent, bitmap.GetPixel(20, 8));
+		Assert.Equal(Blue, bitmap.GetPixel(10, 16));
+		Assert.Equal(Transparent, bitmap.GetPixel(10, 14));
+		Assert.Equal(Red, bitmap.GetPixel(13, 14));
+		Assert.Equal(Transparent, bitmap.GetPixel(3, 14));
+	}
 
 	[Fact]
 	public void SavingRestoringAndResettingStatesReusesThem()
@@ -358,6 +422,38 @@ public class PlatformCanvasTests
 		Assert.Equal(Transparent, bitmap.GetPixel(20, 0));
 		Assert.Equal(Blue, bitmap.GetPixel(31, 5));
 		Assert.Equal(Transparent, bitmap.GetPixel(35, 5));
+	}
+
+	[Theory]
+	[InlineData(false, false, false)]
+	[InlineData(false, true, false)]
+	[InlineData(true, false, false)]
+	[InlineData(true, true, false)]
+	[InlineData(false, true, true)]
+	[InlineData(true, false, true)]
+	public void ResetTransformKeepsStartingFontSize(bool materializePaint, bool zoom, bool scaleBeforeCapture)
+	{
+		using var bitmap = Bitmap.CreateBitmap(8, 8, Bitmap.Config.Argb8888);
+		using var androidCanvas = new Canvas(bitmap);
+		using var canvas = new StateExposingCanvas { Canvas = androidCanvas };
+
+		if (scaleBeforeCapture)
+		{
+			canvas.Scale(2, 2);
+			canvas.CaptureBaseTransform();
+		}
+
+		// Relative scaling already applies MAUI's implicit 10-unit size on a scaled base.
+		float startingTextSize = scaleBeforeCapture ? 20 : DefaultTextSize;
+		if (materializePaint)
+			Assert.Equal(startingTextSize, canvas.State.FontPaint.TextSize);
+		if (zoom)
+			canvas.Scale(2, 2);
+
+		canvas.ResetTransform();
+
+		Assert.Equal(materializePaint, canvas.State.HasPaints.Font);
+		Assert.Equal(startingTextSize, canvas.State.FontPaint.TextSize);
 	}
 
 	class StateExposingCanvas : PlatformCanvas
