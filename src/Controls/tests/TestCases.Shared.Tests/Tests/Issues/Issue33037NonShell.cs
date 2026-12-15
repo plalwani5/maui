@@ -1,0 +1,528 @@
+#if IOS
+using NUnit.Framework;
+using UITest.Appium;
+using UITest.Core;
+
+namespace Microsoft.Maui.TestCases.Tests.Issues;
+
+public class Issue33037NonShell : _IssuesUITest
+{
+	const string Title = "Large Title Demo";
+
+	public Issue33037NonShell(TestDevice device) : base(device) { }
+
+	public override string Issue => "iOS Large Title display disappears when scrolling in non-Shell NavigationPage";
+
+	[TestCase("Reporter")]
+	[TestCase("Nested")]
+	[TestCase("Table")]
+	[TestCase("FullHeightWrappers")]
+	[Category(UITestCategories.Navigation)]
+	public void LargeTitleCollapsesAndRestoresWithoutMovingTheList(string scenario)
+	{
+		Open(scenario);
+		try
+		{
+			var expanded = GetTitle(expanded: true);
+			var list = App.WaitForElement("Scroller").GetRect();
+			Assert.That(list.Y, Is.LessThan(expanded.Y));
+			var firstRowY = App.WaitForElement("Item 0").GetRect().Y;
+			Assert.That(firstRowY, Is.InRange(expanded.Bottom - 2, expanded.Bottom + 50));
+
+			var x = list.CenterX();
+			var y = expanded.Bottom + 50;
+			var fullHeightWrappers = scenario == "FullHeightWrappers";
+			App.DragCoordinates(x, y + (list.Bottom - y) / (fullHeightWrappers ? 2 : 3), x, y);
+			GetTitle(expanded: false);
+			AssertStableList(list);
+
+			for (var i = 0; i < 3; i++)
+			{
+				App.DragCoordinates(x, y, x, y + 40);
+				AssertValidTitle(expanded);
+				AssertStableList(list);
+				App.DragCoordinates(x, y + 40, x, y);
+				AssertValidTitle(expanded);
+				AssertStableList(list);
+			}
+
+			ReturnToTop(list, expanded, fullHeightWrappers ? firstRowY : null);
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[TestCase("Nested", false)]
+	[TestCase("Nested", true)]
+	[TestCase("NestedCompatibility", false)]
+	[TestCase("NestedCompatibility", true)]
+	[Category(UITestCategories.Navigation)]
+	public void LargeTitleSurvivesRotationUnderAFullScreenCover(string scenario, bool collapse)
+	{
+		Open(scenario);
+		try
+		{
+			var expanded = GetTitle(expanded: true);
+			var list = App.WaitForElement("Scroller").GetRect();
+			if (collapse)
+				App.ScrollDown("Scroller", ScrollStrategy.Gesture, swipePercentage: 0.8, withInertia: false);
+			var before = GetTitle();
+			Assert.That(before.Height, collapse ? Is.LessThan(30) : Is.GreaterThan(30));
+
+			App.SetOrientationLandscape();
+			App.WaitForElement("Cover").Click();
+			App.WaitForElement("DismissCover");
+			App.SetOrientationPortrait();
+			App.WaitForElement("DismissCover").Click();
+
+			var after = GetTitle();
+			Assert.That(after.Height, Is.EqualTo(before.Height).Within(2));
+			Assert.That(after.Y, Is.EqualTo(before.Y).Within(2));
+			ReturnToTop(list, expanded);
+		}
+		finally
+		{
+			App.SetOrientationPortrait();
+			if (App.FindElements("DismissCover").Any())
+				App.WaitForElement("DismissCover").Click();
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[TestCase("Explicit")]
+	[TestCase("NestedExplicit")]
+	[TestCase("Header")]
+	[TestCase("Multiple")]
+	[TestCase("Opaque")]
+	[TestCase("Margin")]
+	[TestCase("MaximumHeight")]
+	[TestCase("MaximumWrapperHeight")]
+	[TestCase("SplitWrapper")]
+	[Category(UITestCategories.Navigation)]
+	public void IneligibleLayoutsKeepTheirExistingSafeArea(string scenario)
+	{
+		Open(scenario);
+		try
+		{
+			var expanded = GetTitle(expanded: true);
+			var list = App.WaitForElement("Scroller").GetRect();
+			var gap = list.Y - GetNavigationBar(expanded).Bottom;
+			Assert.That(list.Y, Is.GreaterThanOrEqualTo(expanded.Bottom - 2));
+			if (scenario == "Header")
+				Assert.That(list.Y, Is.GreaterThanOrEqualTo(App.WaitForElement("Header").GetRect().Bottom - 2));
+			AssertUnadjustedGridCell(scenario, list);
+			if (scenario == "SplitWrapper")
+			{
+				var footer = App.WaitForElement("CloseScenario").GetRect();
+				Assert.That(list.Bottom, Is.EqualTo((list.Y + footer.Y) / 2.0).Within(2));
+			}
+			App.ScrollDown("Scroller", ScrollStrategy.Gesture, swipePercentage: 0.3, withInertia: false);
+			var after = GetTitle();
+			Assert.That(after.Height, Is.EqualTo(expanded.Height).Within(2));
+			var listAfter = App.WaitForElement("Scroller").GetRect();
+			Assert.That(listAfter.Y, Is.GreaterThanOrEqualTo(after.Bottom - 2));
+			if (scenario is not ("Multiple" or "MaximumHeight" or "MaximumWrapperHeight"))
+				Assert.That(listAfter.Y - GetNavigationBar(after).Bottom, Is.EqualTo(gap).Within(2));
+			AssertUnadjustedGridCell(scenario, listAfter);
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	void AssertUnadjustedGridCell(string scenario, System.Drawing.Rectangle list)
+	{
+		// UIKit can resize the safe grid row while scrolling, so compare with a sibling in that row.
+		if (scenario == "Multiple")
+		{
+			var second = App.WaitForElement("SecondScroller").GetRect();
+			var rowTop = App.WaitForElement("SafeRowTop").GetRect().Y;
+			Assert.That(list.Y, Is.EqualTo(rowTop).Within(2));
+			Assert.That(second.Y, Is.EqualTo(rowTop).Within(2));
+			Assert.That(second.Height, Is.EqualTo(list.Height).Within(2));
+		}
+		else if (scenario is "MaximumHeight" or "MaximumWrapperHeight")
+		{
+			Assert.That(list.Height, Is.EqualTo(240).Within(2));
+			var cellCenter = App.WaitForElement("CellCenter").GetRect().CenterY();
+			Assert.That(list.CenterY(), Is.EqualTo(cellCenter).Within(2));
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void NonScrollViewListHandlerKeepsItsSafeArea()
+	{
+		Open("CustomList", waitForScroller: false);
+		try
+		{
+			var expanded = GetTitle(expanded: true);
+			var container = App.WaitForElement("Scroller").GetRect();
+			Assert.That(container.Y, Is.GreaterThanOrEqualTo(expanded.Bottom - 2));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[TestCase("Never")]
+	[TestCase("Hidden")]
+	[Category(UITestCategories.Navigation)]
+	public void OptingOutOfTheLargeNavigationBarKeepsContentVisible(string scenario)
+	{
+		Open(scenario);
+		try
+		{
+			var first = App.WaitForElement("Item 0").GetRect();
+			if (scenario == "Never")
+			{
+				var title = GetTitle();
+				Assert.That(title.Height, Is.LessThan(30));
+				Assert.That(first.Y, Is.GreaterThanOrEqualTo(title.Bottom - 2));
+			}
+			else
+			{
+				Assert.That(App.FindElements(Title), Is.Empty);
+				Assert.That(first.Y, Is.GreaterThan(0));
+			}
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[TestCase("Dynamic")]
+	[TestCase("NestedDynamic")]
+	[Category(UITestCategories.Navigation)]
+	public void ExplicitSafeAreaTakesOwnershipAfterDelegation(string scenario)
+	{
+		Open(scenario, scrollMenu: scenario == "NestedDynamic");
+		try
+		{
+			var expanded = GetTitle(expanded: true);
+			Assert.That(App.WaitForElement("Scroller").GetRect().Y, Is.LessThanOrEqualTo(2));
+			App.WaitForElement("ToggleSafeArea").Click();
+			App.WaitForElement(
+				() => App.FindElements("Scroller").FirstOrDefault(e => e.GetRect().Y >= expanded.Bottom - 2),
+				"Setting the default safe area explicitly must move the list below the large title.");
+			Assert.That(App.WaitForElement("Item 0").GetRect().Y, Is.GreaterThanOrEqualTo(expanded.Bottom - 2));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void RevealingAListWithoutRelayoutAllowsTheLargeTitleToCollapse()
+	{
+		Open("RevealList", waitForScroller: false);
+		try
+		{
+			GetTitle(expanded: true);
+			App.WaitForElement("RevealScroller").Click();
+			App.WaitForElement("Item 0");
+			Assert.That(App.WaitForElement("Scroller").GetRect().Y, Is.LessThanOrEqualTo(2));
+			App.ScrollDown("Scroller", ScrollStrategy.Gesture, swipePercentage: 0.3, withInertia: false);
+			Assert.That(GetTitle().Height, Is.LessThan(30));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void ListDoesNotReplaceTheAppSelectedScrollHost()
+	{
+		Open("AppScrollHost", waitForScroller: false);
+		try
+		{
+			App.WaitForElement("ShowList").Click();
+			App.WaitForElement("Scroller");
+			CheckHost("List selected");
+
+			App.WaitForElement("SelectAppScroller").Click();
+			App.WaitForNoElement("Scroller");
+			CheckHost("App selected");
+
+			App.WaitForElement("ShowList").Click();
+			var list = App.WaitForElement("Scroller").GetRect();
+			CheckHost("App selected");
+			Assert.That(list.Y, Is.GreaterThanOrEqualTo(GetTitle().Bottom - 2));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+
+		void CheckHost(string expected)
+		{
+			App.WaitForElement("CheckScrollHost").Click();
+			Assert.That(App.WaitForElement("CheckScrollHost").GetText(), Is.EqualTo(expected));
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void ListKeepsItsAppRegistrationWhenExplicitSafeAreaDisablesDelegation()
+	{
+		Open("AppRegisteredList", waitForScroller: false, scrollMenu: true);
+		try
+		{
+			var expanded = GetTitle(expanded: true);
+			App.WaitForElement("RegisterList").Click();
+			Assert.That(App.WaitForElement("RegisteredListStatus").GetText(), Is.EqualTo("List registered"));
+			App.WaitForElement(
+				() => App.FindElements("Scroller").FirstOrDefault(e => e.GetRect().Y < expanded.Y),
+				"The app-registered list must participate in large-title delegation.");
+			CheckHost("Always");
+
+			App.WaitForElement("OptOutOfDelegation").Click();
+			App.WaitForElement(
+				() => App.FindElements("Scroller").FirstOrDefault(e => e.GetRect().Y >= expanded.Bottom - 2),
+				"Explicit safe area must move the list below the large title.");
+
+			CheckHost("Never");
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+
+		void CheckHost(string expected)
+		{
+			App.WaitForElement("CheckScrollHost").Click();
+			Assert.That(App.WaitForElement("RegisteredListStatus").GetText(), Is.EqualTo(expected));
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void ListPreservesTheScrollHostSelectedDuringInsetRegistration()
+	{
+		Open("InsetScrollHost", waitForScroller: false);
+		try
+		{
+			GetTitle(expanded: true);
+			App.WaitForElement("ShowList").Click();
+			App.WaitForElement(
+				() =>
+				{
+					var safeTop = App.FindElements("SafeRowTop").FirstOrDefault()?.GetRect().Y;
+					return safeTop is { } y
+						? App.FindElements("Scroller").FirstOrDefault(e => Math.Abs(e.GetRect().Y - y) <= 2)
+						: null;
+				},
+				"The list must return to the top of its safe grid row after yielding to the app's scroll view.");
+
+			App.WaitForElement("CheckScrollHost").Click();
+			Assert.That(App.WaitForElement("CheckScrollHost").GetText(), Is.EqualTo("App selected"));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void ListRemovedDuringInsetRegistrationIsNotSelected()
+	{
+		Open("RemoveDuringInset", waitForScroller: false, scrollMenu: true);
+		try
+		{
+			GetTitle(expanded: true);
+			App.WaitForElement("ShowList").Click();
+			var status = App.WaitForElement(
+				() => App.FindElements("InsetRemovalStatus").FirstOrDefault(e => e.GetText() != "Waiting for inset callback"),
+				"The inset registration callback must synchronously remove the list.");
+			Assert.That(status.GetText(), Is.EqualTo("Removed list was not registered"));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void ListRefreshRequiresPullingPastAndReturnsToTheLargeTitleInset()
+	{
+		App.SetOrientationPortrait();
+		Open("Refresh");
+		try
+		{
+			var expanded = GetTitle(expanded: true);
+			var list = App.WaitForElement("Scroller").GetRect();
+			Assert.That(list.Y, Is.LessThan(expanded.Y));
+			var firstRowY = App.WaitForElement("Item 0").GetRect().Y;
+			Assert.That(firstRowY, Is.InRange(expanded.Bottom - 2, expanded.Bottom + 50));
+			Assert.That(App.WaitForElement("RefreshCount").GetText(), Is.EqualTo("Refreshes: 0"));
+
+			var x = list.CenterX();
+			var y = expanded.Bottom + (list.Bottom - expanded.Bottom) / 2;
+			App.DragCoordinates(x, y, x, y - 60);
+			App.WaitForElement(
+				() => App.FindElements("RefreshInsetTravel").FirstOrDefault(e => e.GetText() == "Scrolled within inset"),
+				"The forward drag must move the list while its native offset is still inside the large-title inset.");
+			Assert.That(App.WaitForElement("RefreshCount").GetText(), Is.EqualTo("Refreshes: 0"));
+
+			App.DragCoordinates(x, expanded.Bottom + 50, x, list.Bottom - 50);
+			App.WaitForElement(
+				() => App.FindElements("RefreshCount").FirstOrDefault(e => e.GetText() == "Refreshes: 1"),
+				"Pulling past the resting top should execute the refresh command.");
+
+			App.WaitForElement("FinishRefresh").Click();
+			App.WaitForElement(
+				() => App.FindElements("Item 0").FirstOrDefault(e => Math.Abs(e.GetRect().Y - firstRowY) <= 2),
+				"Finishing refresh should return the first row to its resting position below the large title.");
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void ListScrolledReportsForwardTravelFromBelowTheLargeTitle()
+	{
+		Open("Refresh");
+		try
+		{
+			App.WaitForElement("Item 0");
+			App.WaitForElement("SampleScroll").Click();
+			Assert.That(App.WaitForElement("SampleScroll").GetText(), Is.EqualTo("-8.00, 12.00"));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void ListRefreshWithoutScrollHostKeepsTheLegacyOffset()
+	{
+		Open("UnownedRefresh");
+		try
+		{
+			App.WaitForElement("CompleteUnownedRefresh").Click();
+			Assert.That(App.WaitForElement("RefreshOffset").GetText(), Is.EqualTo("Refresh offset: -1.00"));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void ListRefreshWithoutScrollHostKeepsTheLegacyDragThreshold()
+	{
+		App.SetOrientationPortrait();
+		Open("UnownedRefresh");
+		try
+		{
+			App.WaitForElement("SampleUnownedRefreshDrag").Click();
+			Assert.That(App.WaitForElement("SampleUnownedRefreshDrag").GetText(), Is.EqualTo("Refreshes: 1"));
+		}
+		finally
+		{
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	void Open(string scenario, bool waitForScroller = true, bool scrollMenu = false)
+	{
+		if (App is not AppiumIOSApp iosApp || !HelperExtensions.IsIOS26OrHigher(iosApp))
+			Assert.Ignore("The fix is specific to iOS 26 and later.");
+		if (scrollMenu)
+			App.ScrollDown("LargeTitleScenarios", ScrollStrategy.Gesture, swipePercentage: 0.5, withInertia: false);
+		App.WaitForElement(scenario).Click();
+		if (waitForScroller)
+			App.WaitForElement("Scroller");
+	}
+
+	[Test]
+	[Category(UITestCategories.Navigation)]
+	public void MovingAListToAnotherPageReleasesTheCachedPagesOwnership()
+	{
+		Open("Transfer");
+		try
+		{
+			GetTitle(expanded: true);
+			App.WaitForElement("TransferList").Click();
+			var expanded = GetTitle(expanded: true, title: "Transferred list");
+			Assert.That(App.WaitForElement("Scroller").GetRect().Y, Is.LessThanOrEqualTo(2));
+			Assert.That(App.WaitForElement("Item 0").GetRect().Y, Is.GreaterThanOrEqualTo(expanded.Bottom - 2));
+			App.ScrollDown("Scroller", ScrollStrategy.Gesture, swipePercentage: 0.3, withInertia: false);
+			Assert.That(GetTitle(title: "Transferred list").Height, Is.LessThan(30));
+			App.Back();
+		}
+		finally
+		{
+			if (App.FindElements("Transferred list").Any())
+				App.Back();
+			App.WaitForElement("CloseScenario").Click();
+		}
+	}
+
+	void ReturnToTop(System.Drawing.Rectangle list, System.Drawing.Rectangle expanded, int? firstRowY = null)
+	{
+		var x = list.X + list.Width / 2;
+		for (var i = 0; i < (firstRowY.HasValue ? 8 : 3); i++)
+		{
+			App.DragCoordinates(x, expanded.Bottom + 50, x, list.Bottom - 50);
+			if (firstRowY is { } y && App.FindElements("Item 0").Any(e => Math.Abs(e.GetRect().Y - y) <= 2))
+				break;
+		}
+		var restored = GetTitle(expanded: true);
+		Assert.That(restored.Y, Is.EqualTo(expanded.Y).Within(2));
+		Assert.That(restored.Height, Is.EqualTo(expanded.Height).Within(2));
+		Assert.That(App.WaitForElement("Item 0").GetRect().Y, Is.InRange(restored.Bottom - 2, restored.Bottom + 50));
+		AssertStableList(list);
+	}
+
+	void AssertStableList(System.Drawing.Rectangle expected)
+	{
+		var actual = App.WaitForElement("Scroller").GetRect();
+		Assert.That(actual.Y, Is.EqualTo(expected.Y).Within(2));
+		Assert.That(actual.Height, Is.EqualTo(expected.Height).Within(2));
+	}
+
+	void AssertValidTitle(System.Drawing.Rectangle expanded)
+	{
+		var title = GetTitle();
+		Assert.That(title.Height, Is.GreaterThan(0));
+		Assert.That(title.Height < 30 && title.Y < expanded.Y - 5 ||
+			title.Height > 30 && Math.Abs(title.Y - expanded.Y) <= 5, Is.True,
+			$"Malformed title geometry near the collapse threshold: {title}");
+	}
+
+	System.Drawing.Rectangle GetTitle(bool? expanded = null, string title = Title)
+	{
+		var element = App.WaitForElement(
+			() => App.FindElements(title).OrderBy(e => e.GetRect().Height)
+				.FirstOrDefault(e => e.GetRect().Height is > 0 and < 50 &&
+					(expanded is null || (expanded.Value ? e.GetRect().Height > 30 : e.GetRect().Height < 30))),
+			"The navigation title must remain visible in the expected state.");
+		return element.GetRect();
+	}
+
+	System.Drawing.Rectangle GetNavigationBar(System.Drawing.Rectangle title)
+	{
+		return App.Query.ByClass("XCUIElementTypeNavigationBar").Select(e => e.GetRect())
+			.Where(rect => rect.Y <= title.Y && rect.Width > title.Width)
+			.OrderBy(rect => rect.Height).First();
+	}
+}
+#endif

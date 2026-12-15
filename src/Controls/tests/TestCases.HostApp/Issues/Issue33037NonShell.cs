@@ -1,0 +1,745 @@
+using LargeTitleDisplayMode = Microsoft.Maui.Controls.PlatformConfiguration.iOSSpecific.LargeTitleDisplayMode;
+using Microsoft.Maui.Layouts;
+#if IOS
+using Microsoft.Maui.Handlers;
+using UIKit;
+#endif
+using NavigationPage = Microsoft.Maui.Controls.NavigationPage;
+
+namespace Maui.Controls.Sample.Issues;
+
+[Issue(IssueTracker.Github, 33037, "iOS Large Title display disappears when scrolling in non-Shell NavigationPage", PlatformAffected.iOS, issueTestNumber: 1)]
+public class Issue33037NonShell : NavigationPage
+{
+	public Issue33037NonShell() : base(new Issue33037MenuPage())
+	{
+		BarBackgroundColor = Colors.Transparent;
+		Microsoft.Maui.Controls.PlatformConfiguration.iOSSpecific.NavigationPage.SetPrefersLargeTitles(this, true);
+	}
+}
+
+class Issue33037MenuPage : ContentPage
+{
+	public Issue33037MenuPage()
+	{
+		Title = "Large title scenarios";
+		var grid = new Grid { Padding = 16, RowSpacing = 8, ColumnSpacing = 8 };
+		grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+		grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Star));
+		string[] scenarios = [
+			"Reporter", "Nested", "Table", "Explicit", "NestedExplicit", "Header", "Multiple", "Never", "Opaque", "Hidden", "Margin", "Dynamic", "Transfer", "MaximumHeight", "MaximumWrapperHeight", "RevealList", "NestedCompatibility", "SplitWrapper", "FullHeightWrappers", "CustomList", "Refresh", "UnownedRefresh",
+#if IOS
+			"AppScrollHost", "InsetScrollHost", "AppRegisteredList", "RemoveDuringInset", "NestedDynamic",
+#endif
+		];
+		for (var i = 0; i < scenarios.Length; i++)
+		{
+			if (i % 2 == 0)
+				grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+
+			var scenario = scenarios[i];
+			var button = new Button { Text = scenario, AutomationId = scenario };
+			button.Clicked += async (_, _) =>
+			{
+				var page = new Issue33037ListPage(scenario == "NestedCompatibility" ? "Nested" : scenario);
+#if IOS
+				var navigation = scenario == "NestedCompatibility"
+					? new Issue33037CompatibilityNavigationPage(page)
+					: new NavigationPage(page);
+#else
+				var navigation = new NavigationPage(page);
+#endif
+				navigation.BarBackgroundColor = Colors.Transparent;
+				Microsoft.Maui.Controls.PlatformConfiguration.iOSSpecific.NavigationPage.SetPrefersLargeTitles(navigation, true);
+				if (scenario == "Opaque")
+					Microsoft.Maui.Controls.PlatformConfiguration.iOSSpecific.NavigationPage.SetIsNavigationBarTranslucent(navigation, false);
+				await Navigation.PushModalAsync(navigation);
+			};
+			grid.Add(button, i % 2, i / 2);
+		}
+#if IOS
+		Content = new ScrollView { AutomationId = "LargeTitleScenarios", Content = grid };
+#else
+		Content = grid;
+#endif
+	}
+}
+
+#pragma warning disable CS0618 // ListView, TableView and ViewCell reproduce the compatibility-control regression.
+class Issue33037ListPage : ContentPage
+{
+	public Issue33037ListPage(string scenario)
+	{
+		Title = "Large Title Demo";
+		BackgroundColor = Color.FromArgb("#F4F7FB");
+		if (scenario == "Never")
+			Microsoft.Maui.Controls.PlatformConfiguration.iOSSpecific.Page.SetLargeTitleDisplay(this, LargeTitleDisplayMode.Never);
+		if (scenario == "Hidden")
+			NavigationPage.SetHasNavigationBar(this, false);
+
+		View scroller;
+		if (scenario == "Table")
+		{
+			var section = new TableSection();
+			for (var i = 0; i < 30; i++)
+				section.Add(new TextCell { Text = $"Item {i}" });
+			scroller = new TableView { Root = new TableRoot { section }, Intent = TableIntent.Menu, RowHeight = 50 };
+		}
+		else
+		{
+			scroller = CreateList(scenario is "Nested" or "FullHeightWrappers" ? 60 : 19);
+#if IOS
+			if (scenario is "CustomList" or "InsetScrollHost" or "RemoveDuringInset")
+				scroller = new Issue33037CustomList { SendScrolledOnInsetChange = scenario != "CustomList" };
+#endif
+		}
+		scroller.AutomationId = "Scroller";
+		if (scenario == "Margin")
+			scroller.Margin = new Thickness(0, 20, 0, 0);
+
+		var close = new Button
+		{
+			AutomationId = "CloseScenario",
+			Text = "Close",
+			BackgroundColor = Color.FromArgb("#0A84FF"),
+			TextColor = Colors.White,
+			CornerRadius = 12,
+			FontAttributes = FontAttributes.Bold,
+			ZIndex = 1
+		};
+		close.Clicked += async (_, _) => await Navigation.PopModalAsync();
+
+#if IOS
+		if (scenario is ("AppScrollHost" or "InsetScrollHost") && scroller is ListView appHostList)
+		{
+			Content = CreateAppScrollHostLayout(appHostList, close, scenario == "InsetScrollHost");
+			return;
+		}
+
+		if (scenario == "AppRegisteredList" && scroller is ListView registeredList)
+		{
+			Content = CreateAppRegisteredListLayout(registeredList, close);
+			return;
+		}
+
+		if (scenario == "RemoveDuringInset" && scroller is ListView removedList)
+		{
+			Content = CreateRemoveDuringInsetLayout(removedList, close);
+			return;
+		}
+
+		if (scenario == "UnownedRefresh" && scroller is ListView unownedList)
+		{
+			Content = CreateUnownedRefreshLayout(unownedList, close);
+			return;
+		}
+
+		if (scenario == "NestedDynamic")
+		{
+			var wrapper = new Grid { Children = { scroller } };
+			var root = new Grid { RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) } };
+			var toggle = new Button { Text = "Use explicit safe area", AutomationId = "ToggleSafeArea" };
+			toggle.Clicked += (_, _) => wrapper.SafeAreaEdges = new SafeAreaEdges(SafeAreaRegions.Container);
+			root.Add(wrapper);
+			root.Add(new HorizontalStackLayout { HorizontalOptions = LayoutOptions.Center, Children = { close, toggle } }, 0, 1);
+			Content = root;
+			return;
+		}
+#endif
+
+		if (scenario == "Refresh" && scroller is ListView refreshList)
+		{
+			var count = 0;
+			var status = new Label { AutomationId = "RefreshCount", Text = "Refreshes: 0", VerticalOptions = LayoutOptions.Center };
+			var finish = new Button { AutomationId = "FinishRefresh", Text = "Finish", IsEnabled = false };
+			finish.Clicked += (_, _) =>
+			{
+				refreshList.EndRefresh();
+				finish.IsEnabled = false;
+			};
+			refreshList.IsPullToRefreshEnabled = true;
+			refreshList.RefreshCommand = new Command(() =>
+			{
+				status.Text = $"Refreshes: {++count}";
+				finish.IsEnabled = true;
+			});
+
+			var grid = new Grid { RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) } };
+			grid.Add(refreshList);
+			var footer = new HorizontalStackLayout { HorizontalOptions = LayoutOptions.Center, Spacing = 12, Children = { close, status, finish } };
+#if IOS
+			footer.Add(CreateScrollSampleButton(refreshList));
+			var travel = new Label { AutomationId = "RefreshInsetTravel", Text = "Waiting for scroll" };
+			refreshList.Scrolled += (_, _) =>
+			{
+				if (refreshList.Handler?.PlatformView is UIScrollView { Dragging: true } table &&
+					table.ContentOffset.Y < -10 && table.ContentOffset.Y + table.AdjustedContentInset.Top > 5)
+					travel.Text = "Scrolled within inset";
+			};
+			grid.Add(new VerticalStackLayout { Children = { footer, travel } }, 0, 1);
+#else
+			grid.Add(footer, 0, 1);
+#endif
+			Content = grid;
+			return;
+		}
+
+		if (scenario is "SplitWrapper" or "FullHeightWrappers")
+		{
+			var fullHeight = scenario == "FullHeightWrappers";
+			var wrapper = new Grid
+			{
+				RowSpacing = 0,
+				RowDefinitions = { new RowDefinition(fullHeight ? GridLength.Auto : GridLength.Star), new RowDefinition(GridLength.Star) },
+				Children = { scroller }
+			};
+			View branch = wrapper;
+			if (fullHeight)
+			{
+				Grid.SetRowSpan(scroller, 2);
+				wrapper.WidthRequest = 300;
+				branch = new StackLayout { Orientation = StackOrientation.Horizontal, Children = { wrapper } };
+			}
+			var grid = new Grid
+			{
+				RowSpacing = 0,
+				RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) },
+				Children = { branch }
+			};
+			grid.Add(close, 0, 1);
+			Content = grid;
+			return;
+		}
+
+		if (scenario is "MaximumHeight" or "MaximumWrapperHeight")
+		{
+			View capped = scenario == "MaximumWrapperHeight" ? new Grid { Children = { scroller } } : scroller;
+			capped.MaximumHeightRequest = 240;
+			var grid = new Grid
+			{
+				ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Auto) },
+				RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) }
+			};
+			grid.Add(capped);
+			grid.Add(new Label { Text = "Center", AutomationId = "CellCenter", VerticalOptions = LayoutOptions.Center }, 1, 0);
+			grid.Add(close, 0, 1);
+			Grid.SetColumnSpan(close, 2);
+			Content = grid;
+			return;
+		}
+
+		if (scenario == "Multiple")
+		{
+			var second = CreateList(19);
+			second.AutomationId = "SecondScroller";
+			var grid = new Grid
+			{
+				ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star) },
+				RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) }
+			};
+			grid.Add(scroller);
+			grid.Add(second, 1, 0);
+			grid.Add(new Label
+			{
+				Text = "Safe row",
+				AutomationId = "SafeRowTop",
+				HorizontalOptions = LayoutOptions.End,
+				VerticalOptions = LayoutOptions.Start,
+				InputTransparent = true
+			}, 1, 0);
+			grid.Add(close, 0, 1);
+			Grid.SetColumnSpan(close, 2);
+			Content = grid;
+			return;
+		}
+
+		var content = new AbsoluteLayout();
+		AbsoluteLayout.SetLayoutFlags(scroller, AbsoluteLayoutFlags.All);
+		AbsoluteLayout.SetLayoutBounds(scroller, new Rect(0, 0, 1, 1));
+		content.Add(scroller);
+		AbsoluteLayout.SetLayoutFlags(close, AbsoluteLayoutFlags.PositionProportional);
+		AbsoluteLayout.SetLayoutBounds(close, new Rect(0.5, 1, 200, 40));
+		content.Add(close);
+
+		if (scenario == "Nested")
+		{
+			content.Remove(close);
+			var cover = new Button { Text = "Cover", AutomationId = "Cover" };
+#if IOS
+			cover.Clicked += (_, _) =>
+			{
+				if (Handler is IPlatformViewHandler { ViewController: { } controller })
+					controller.PresentViewController(new Issue33037CoverController { ModalPresentationStyle = UIModalPresentationStyle.FullScreen }, true, null);
+			};
+#endif
+			var footer = new HorizontalStackLayout { HorizontalOptions = LayoutOptions.Center, Spacing = 12, Children = { cover, close } };
+			var grid = new Grid { RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) } };
+			grid.Add(content);
+			grid.Add(footer, 0, 1);
+			Content = grid;
+		}
+		else if (scenario == "Header")
+		{
+			content.Remove(close);
+			var grid = new Grid
+			{
+				RowDefinitions = { new RowDefinition(GridLength.Auto), new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) }
+			};
+			grid.Add(new Label { Text = "Fixed header", HeightRequest = 60, AutomationId = "Header" });
+			grid.Add(content, 0, 1);
+			grid.Add(close, 0, 2);
+			Content = grid;
+		}
+		else if (scenario == "NestedExplicit")
+		{
+			content.Remove(close);
+			content.SafeAreaEdges = new SafeAreaEdges(SafeAreaRegions.Container);
+			var grid = new Grid { RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) } };
+			grid.Add(content);
+			grid.Add(close, 0, 1);
+			Content = grid;
+		}
+		else
+		{
+			if (scenario == "Explicit")
+				content.SafeAreaEdges = new SafeAreaEdges(SafeAreaRegions.Container);
+			if (scenario == "RevealList")
+			{
+				scroller.Opacity = 0;
+				var reveal = new Button { Text = "Reveal list", AutomationId = "RevealScroller", ZIndex = 1 };
+				reveal.Clicked += (_, _) => scroller.Opacity = 1;
+				AbsoluteLayout.SetLayoutFlags(reveal, AbsoluteLayoutFlags.PositionProportional);
+				AbsoluteLayout.SetLayoutBounds(reveal, new Rect(0.5, 0.85, 200, 44));
+				content.Add(reveal);
+			}
+			if (scenario == "Dynamic")
+			{
+				var toggle = new Button { Text = "Use explicit safe area", AutomationId = "ToggleSafeArea" };
+				toggle.Clicked += (_, _) => content.SafeAreaEdges = new SafeAreaEdges(SafeAreaRegions.Container);
+				AbsoluteLayout.SetLayoutFlags(toggle, AbsoluteLayoutFlags.PositionProportional);
+				AbsoluteLayout.SetLayoutBounds(toggle, new Rect(0.5, 0.85, 260, 44));
+				content.Add(toggle);
+			}
+			if (scenario == "Transfer")
+			{
+				var transfer = new Button { Text = "Transfer list", AutomationId = "TransferList" };
+				transfer.Clicked += async (_, _) =>
+				{
+					content.Remove(scroller);
+					await Navigation.PushAsync(new ContentPage
+					{
+						Title = "Transferred list",
+						Content = new Grid { Children = { scroller } }
+					});
+				};
+				AbsoluteLayout.SetLayoutFlags(transfer, AbsoluteLayoutFlags.PositionProportional);
+				AbsoluteLayout.SetLayoutBounds(transfer, new Rect(0.5, 0.85, 240, 44));
+				content.Add(transfer);
+			}
+			Content = content;
+		}
+	}
+
+#if IOS
+	Grid CreateAppRegisteredListLayout(ListView list, Button close)
+	{
+		list.IsVisible = false;
+		var grid = new Grid { RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) } };
+		var register = new Button { Text = "Register", AutomationId = "RegisterList" };
+		var optOut = new Button { Text = "Opt out", AutomationId = "OptOutOfDelegation" };
+		var check = new Button { Text = "Check", AutomationId = "CheckScrollHost" };
+		var status = new Label { AutomationId = "RegisteredListStatus", HorizontalTextAlignment = TextAlignment.Center };
+		register.Clicked += (_, _) =>
+		{
+			if (Handler is not IPlatformViewHandler { ViewController.NavigationController.TopViewController: { } owner } ||
+				list.Handler?.PlatformView is not UIScrollView nativeList)
+			{
+				status.Text = "Native list unavailable";
+				return;
+			}
+
+			nativeList.ContentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentBehavior.Never;
+			owner.SetContentScrollView(nativeList, NSDirectionalRectEdge.Top);
+			if (owner.GetContentScrollView(NSDirectionalRectEdge.Top) != nativeList)
+			{
+				status.Text = "List registration failed";
+				return;
+			}
+
+			status.Text = "List registered";
+			register.IsEnabled = false;
+			list.IsVisible = true;
+		};
+		optOut.Clicked += (_, _) => grid.SafeAreaEdges = new SafeAreaEdges(SafeAreaRegions.Container);
+		check.Clicked += (_, _) =>
+		{
+			status.Text = Handler is IPlatformViewHandler { ViewController.NavigationController.TopViewController: { } owner } &&
+				list.Handler?.PlatformView is UIScrollView nativeList &&
+				owner.GetContentScrollView(NSDirectionalRectEdge.Top) == nativeList
+					? nativeList.ContentInsetAdjustmentBehavior.ToString()
+					: "List not selected";
+		};
+		grid.Add(list);
+		var actions = new HorizontalStackLayout { HorizontalOptions = LayoutOptions.Center, Children = { close, register, optOut, check } };
+		grid.Add(new VerticalStackLayout { Children = { actions, status } }, 0, 1);
+		return grid;
+	}
+
+	Grid CreateAppScrollHostLayout(ListView list, Button close, bool selectDuringInsetChange)
+	{
+		list.IsVisible = false;
+		var scroll = new ScrollView { Content = new Label { Text = "App scroller", HeightRequest = 1200 } };
+		var showList = new Button { Text = "Show list", AutomationId = "ShowList" };
+		var select = new Button { Text = "Select app", AutomationId = "SelectAppScroller" };
+		var check = new Button { Text = "Check", AutomationId = "CheckScrollHost" };
+		var selectedDuringInsetChange = false;
+		showList.Clicked += (_, _) =>
+		{
+			if (selectDuringInsetChange)
+			{
+				list.Scrolled += OnInsetScroll;
+				showList.IsEnabled = false;
+			}
+
+			list.IsVisible = true;
+		};
+
+		void OnInsetScroll(object sender, ScrolledEventArgs args)
+		{
+			if (Handler is not IPlatformViewHandler { ViewController.NavigationController.TopViewController: { } owner } ||
+				scroll.Handler?.PlatformView is not UIScrollView appScroll ||
+				owner.GetContentScrollView(NSDirectionalRectEdge.Top) is not null)
+				return;
+
+			list.Scrolled -= OnInsetScroll;
+			owner.SetContentScrollView(appScroll, NSDirectionalRectEdge.Top);
+			selectedDuringInsetChange = true;
+		}
+
+		select.Clicked += (_, _) =>
+		{
+			if (Handler is IPlatformViewHandler { ViewController.NavigationController.TopViewController: { } owner } &&
+				scroll.Handler?.PlatformView is UIScrollView nativeScroll)
+				owner.SetContentScrollView(nativeScroll, NSDirectionalRectEdge.Top);
+
+			list.IsVisible = false;
+		};
+		check.Clicked += (_, _) =>
+		{
+			var result = "Not selected";
+			if (Handler is IPlatformViewHandler { ViewController.NavigationController.TopViewController: { } owner } &&
+				owner.GetContentScrollView(NSDirectionalRectEdge.Top) is { } selected)
+			{
+				if (scroll.Handler?.PlatformView is UIScrollView appScroll && selected == appScroll)
+					result = "App selected";
+				else if (list.Handler?.PlatformView is UIScrollView listScroll && selected == listScroll)
+					result = "List selected";
+			}
+			check.Text = selectDuringInsetChange && !selectedDuringInsetChange ? "No registration scroll callback" : result;
+		};
+
+		var grid = new Grid
+		{
+			ColumnDefinitions = { new ColumnDefinition(GridLength.Star), new ColumnDefinition(GridLength.Star) },
+			RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) }
+		};
+		grid.Add(list);
+		grid.Add(scroll, 1, 0);
+		if (selectDuringInsetChange)
+		{
+			grid.Add(new Label { Text = "Safe row", AutomationId = "SafeRowTop", VerticalOptions = LayoutOptions.Start, InputTransparent = true }, 1, 0);
+		}
+		var footer = new HorizontalStackLayout { HorizontalOptions = LayoutOptions.Center, Children = { close, showList } };
+		if (!selectDuringInsetChange)
+			footer.Add(select);
+		footer.Add(check);
+		grid.Add(footer, 0, 1);
+		Grid.SetColumnSpan(footer, 2);
+		return grid;
+	}
+
+	Grid CreateRemoveDuringInsetLayout(ListView list, Button close)
+	{
+		list.IsVisible = false;
+		var grid = new Issue33037ArrangeProbeGrid
+		{
+			RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) }
+		};
+		var showList = new Button { Text = "Show list", AutomationId = "ShowList" };
+		var status = new Label { Text = "Waiting for inset callback", AutomationId = "InsetRemovalStatus" };
+		showList.Clicked += (_, _) =>
+		{
+			showList.IsEnabled = false;
+			list.Scrolled += OnInsetScroll;
+			list.IsVisible = true;
+		};
+
+		void OnInsetScroll(object sender, ScrolledEventArgs args)
+		{
+			list.Scrolled -= OnInsetScroll;
+			if (Handler is not IPlatformViewHandler { ViewController.NavigationController.TopViewController: { } owner } ||
+				list.Handler?.PlatformView is not UIScrollView nativeList ||
+				owner.GetContentScrollView(NSDirectionalRectEdge.Top) is not null)
+			{
+				status.Text = "Unexpected scroll host before removal";
+				return;
+			}
+
+			if (!grid.Remove(list) || list.Parent is not null)
+			{
+				status.Text = "List removal failed";
+				return;
+			}
+
+			// Observe the interrupted arrange before a later UIKit layout can change the selection.
+			grid.AfterArrange = () =>
+			{
+				var result = owner.GetContentScrollView(NSDirectionalRectEdge.Top) == nativeList
+					? "Removed list was registered"
+					: "Removed list was not registered";
+				Dispatcher.Dispatch(() => status.Text = result);
+			};
+		}
+
+		grid.Add(list);
+		var actions = new HorizontalStackLayout { HorizontalOptions = LayoutOptions.Center, Children = { close, showList } };
+		grid.Add(new VerticalStackLayout { Children = { actions, status } }, 0, 1);
+		return grid;
+	}
+
+	static Button CreateScrollSampleButton(ListView list)
+	{
+		var sample = new Button { AutomationId = "SampleScroll", Text = "Scroll" };
+		sample.Clicked += (_, _) =>
+		{
+			if (list.Handler?.PlatformView is not UITableView table ||
+				table.AdjustedContentInset.Top - table.ContentInset.Top <= 30)
+			{
+				sample.Text = "Missing top inset";
+				return;
+			}
+
+			table.ContentInset = new UIEdgeInsets(8, 8, 0, 0);
+			var offset = new CoreGraphics.CGPoint(-8, 20 - table.AdjustedContentInset.Top);
+			ScrolledEventArgs reported = null;
+			void RecordScroll(object sender, ScrolledEventArgs args)
+			{
+				if (Math.Abs((double)(table.ContentOffset.Y - offset.Y)) < 0.5)
+					reported = args;
+			}
+
+			table.SetContentOffset(new CoreGraphics.CGPoint(offset.X, offset.Y - 20), false);
+			list.Scrolled += RecordScroll;
+			table.SetContentOffset(offset, false);
+			list.Scrolled -= RecordScroll;
+			sample.Text = reported is not null
+				? FormattableString.Invariant($"{reported.ScrollX:F2}, {reported.ScrollY:F2}")
+				: "No scroll event";
+		};
+		return sample;
+	}
+
+	static Grid CreateUnownedRefreshLayout(ListView list, Button close)
+	{
+		list.IsPullToRefreshEnabled = true;
+		var refreshes = 0;
+		list.RefreshCommand = new Command(() => refreshes++);
+		var sample = new Button { AutomationId = "SampleUnownedRefreshDrag", Text = "Sample drag" };
+		sample.Clicked += (_, _) =>
+		{
+			if (list.Handler?.PlatformView is not UITableView { Source: { } source } table)
+			{
+				sample.Text = "Native list unavailable";
+				return;
+			}
+
+			table.ContentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentBehavior.Never;
+			table.ContentInset = new UIEdgeInsets(40, 0, 0, 0);
+			table.SetContentOffset(new CoreGraphics.CGPoint(table.ContentOffset.X, -20), false);
+			if (table.ContentOffset.Y >= -10 || table.ContentOffset.Y + table.AdjustedContentInset.Top <= -10)
+			{
+				sample.Text = "Offset did not distinguish thresholds";
+				return;
+			}
+
+			// Exercise the renderer's manual threshold without also triggering UIKit's own refresh gesture.
+			source.DraggingStarted(table);
+			try
+			{
+				source.Scrolled(table);
+			}
+			finally
+			{
+				source.DraggingEnded(table, false);
+			}
+			sample.Text = $"Refreshes: {refreshes}";
+		};
+		var status = new Label { AutomationId = "RefreshOffset", VerticalOptions = LayoutOptions.Center };
+		var complete = new Button { AutomationId = "CompleteUnownedRefresh", Text = "Refresh" };
+		complete.Clicked += (_, _) =>
+		{
+			if (list.Handler is not IPlatformViewHandler { ViewController: UITableViewController { RefreshControl: { } refresh } controller })
+			{
+				status.Text = "Native refresh control not available";
+				return;
+			}
+
+			var table = controller.TableView;
+			table.ContentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentBehavior.Always;
+			table.ContentInset = new UIEdgeInsets(40, 0, 0, 0);
+			// Read the renderer's completion offset before a later UIKit layout can change it.
+			UIView.PerformWithoutAnimation(() =>
+			{
+				refresh.BeginRefreshing();
+				list.BeginRefresh();
+				double? reportedY = null;
+				void RecordScroll(object sender, ScrolledEventArgs args) => reportedY = args.ScrollY;
+
+				list.Scrolled += RecordScroll;
+				table.SetContentOffset(new CoreGraphics.CGPoint(table.ContentOffset.X, -7), false);
+				list.Scrolled -= RecordScroll;
+				if (reportedY != -7)
+				{
+					status.Text = "Expected an unadjusted scroll event at -7";
+					return;
+				}
+
+				if (table.ContentInsetAdjustmentBehavior != UIScrollViewContentInsetAdjustmentBehavior.Always ||
+					table.AdjustedContentInset.Top <= 2 || !list.IsRefreshing || !refresh.Refreshing)
+				{
+					status.Text = "Expected an active refresh with Always and a nonzero top inset";
+					return;
+				}
+
+				list.EndRefresh();
+				status.Text = list.IsRefreshing || refresh.Refreshing
+					? "Refresh did not end"
+					: FormattableString.Invariant($"Refresh offset: {(double)table.ContentOffset.Y:F2}");
+			});
+		};
+
+		var grid = new Grid
+		{
+			// Explicit safe-area ownership prevents automatic scroll-host registration.
+			SafeAreaEdges = new SafeAreaEdges(SafeAreaRegions.Container),
+			RowDefinitions = { new RowDefinition(GridLength.Star), new RowDefinition(GridLength.Auto) }
+		};
+		grid.Add(list);
+		grid.Add(new HorizontalStackLayout { HorizontalOptions = LayoutOptions.Center, Spacing = 12, Children = { close, complete, sample, status } }, 0, 1);
+		return grid;
+	}
+#endif
+
+	static ListView CreateList(int count)
+	{
+		var items = new string[count];
+		for (var i = 0; i < count; i++)
+			items[i] = $"Item {i}";
+		return new ListView
+		{
+			RowHeight = 50,
+			SeparatorColor = Color.FromArgb("#D5DBE3"),
+			BackgroundColor = Colors.White,
+			ItemsSource = items,
+			ItemTemplate = new DataTemplate(() =>
+			{
+				var label = new Label { Padding = new Thickness(20, 0), TextColor = Color.FromArgb("#1D2733"), VerticalTextAlignment = TextAlignment.Center };
+				label.SetBinding(Label.TextProperty, ".");
+				return new ViewCell { View = label };
+			})
+		};
+	}
+}
+#if IOS
+sealed class Issue33037ArrangeProbeGrid : Grid, ICrossPlatformLayout
+{
+	public Action AfterArrange { get; set; }
+
+	Size ICrossPlatformLayout.CrossPlatformArrange(Rect bounds)
+	{
+		var size = base.CrossPlatformArrange(bounds);
+		var afterArrange = AfterArrange;
+		AfterArrange = null;
+		afterArrange?.Invoke();
+		return size;
+	}
+}
+
+sealed class Issue33037CustomList : ListView
+{
+	public bool SendScrolledOnInsetChange { get; init; }
+}
+
+sealed class Issue33037InsetCallbackScrollView(Issue33037CustomList list) : UIScrollView
+{
+	readonly WeakReference<Issue33037CustomList> _list = new(list);
+
+	public override UIScrollViewContentInsetAdjustmentBehavior ContentInsetAdjustmentBehavior
+	{
+		get => base.ContentInsetAdjustmentBehavior;
+		set
+		{
+			base.ContentInsetAdjustmentBehavior = value;
+			// Exercise the callback inline, even when UIKit doesn't change the content offset.
+			if (value == UIScrollViewContentInsetAdjustmentBehavior.Always && _list.TryGetTarget(out var target))
+				target.SendScrolled(new ScrolledEventArgs(ContentOffset.X, ContentOffset.Y));
+		}
+	}
+}
+
+sealed class Issue33037CustomListHandler() : ViewHandler<Issue33037CustomList, UIView>(ViewMapper)
+{
+	protected override UIView CreatePlatformView()
+	{
+		UIView view = VirtualView.SendScrolledOnInsetChange ? new Issue33037InsetCallbackScrollView(VirtualView) : new UIView();
+		view.IsAccessibilityElement = true;
+		view.AccessibilityLabel = "Custom list container";
+		view.BackgroundColor = UIColor.SystemGray;
+		return view;
+	}
+}
+#endif
+#pragma warning restore CS0618
+
+#if IOS
+sealed class Issue33037CompatibilityNavigationPage(Page root) : NavigationPage(root)
+{
+}
+
+sealed class Issue33037CoverController : UIViewController
+{
+	UIButton _dismiss;
+
+	public override void ViewDidLoad()
+	{
+		base.ViewDidLoad();
+		View.BackgroundColor = UIColor.SystemBackground;
+		_dismiss = UIButton.FromType(UIButtonType.System);
+		_dismiss.SetTitle("Dismiss cover", UIControlState.Normal);
+		_dismiss.AccessibilityIdentifier = "DismissCover";
+		_dismiss.TranslatesAutoresizingMaskIntoConstraints = false;
+		_dismiss.TouchUpInside += DismissCover;
+		View.AddSubview(_dismiss);
+		NSLayoutConstraint.ActivateConstraints(
+		[
+			_dismiss.CenterXAnchor.ConstraintEqualTo(View.CenterXAnchor),
+			_dismiss.CenterYAnchor.ConstraintEqualTo(View.CenterYAnchor),
+			_dismiss.WidthAnchor.ConstraintEqualTo(200),
+			_dismiss.HeightAnchor.ConstraintEqualTo(50)
+		]);
+	}
+
+	void DismissCover(object sender, EventArgs args) => DismissViewController(true, null);
+
+	protected override void Dispose(bool disposing)
+	{
+		if (disposing && _dismiss is not null)
+		{
+			_dismiss.TouchUpInside -= DismissCover;
+			_dismiss.Dispose();
+			_dismiss = null;
+		}
+		base.Dispose(disposing);
+	}
+}
+#endif
