@@ -32,13 +32,8 @@ public partial class CollectionViewHandler2
 
 	};
 }
-
-public partial class CollectionViewHandler2 : ReorderableItemsViewHandler2<ReorderableItemsView>, IScrollToEdgeHandler, IGroupHeaderScrollHandler
+public partial class CollectionViewHandler2 : ReorderableItemsViewHandler2<ReorderableItemsView>
 {
-	bool IScrollToEdgeHandler.ScrollToStart(bool animate) => ScrollToEdgeItem(end: false, animate);
-
-	bool IScrollToEdgeHandler.ScrollToEnd(bool animate) => ScrollToEdgeItem(end: true, animate);
-
 	bool _ignorePlatformSelectionChange;
 	bool _selectionDirty;
 	bool _selectionUpdateQueued;
@@ -47,9 +42,6 @@ public partial class CollectionViewHandler2 : ReorderableItemsViewHandler2<Reord
 
 
 	internal override bool PreventGestureBubbling => VirtualView.SelectionMode is not SelectionMode.None;
-
-	bool IGroupHeaderScrollHandler.TryScrollToGroupHeader(int? groupIndex, object? group, bool animate) =>
-		TryScrollToProjectedGroupHeader(groupIndex, group, animate);
 
 	// Cache for MeasureFirstItem optimization
 	global::Windows.Foundation.Size _firstItemMeasuredSize = global::Windows.Foundation.Size.Empty;
