@@ -18,16 +18,51 @@ namespace Microsoft.Maui.Platform
 			if (tintBrush == null)
 			{
 				platformCheckBox.Resources.RemoveKeys(_tintColorResourceKeys);
-				platformCheckBox.Foreground = null;
 			}
 			else
 			{
 				platformCheckBox.Resources.SetValueForAllKey(_tintColorResourceKeys, tintBrush);
-				platformCheckBox.Foreground = tintBrush;
+			}
+
+			// Leave Foreground to the native style: the unchecked content presenter binds to it.
+			platformCheckBox.RefreshThemeResources();
+		}
+
+		internal static void UpdateBackgroundStateResources(this CheckBox platformCheckBox, Brush? brush)
+		{
+			var resources = platformCheckBox.Resources;
+			if (brush is null)
+			{
+				if (!resources.ContainsKey(_backgroundResourceKeys[0]))
+				{
+					return;
+				}
+
+				resources.RemoveKeys(_backgroundResourceKeys);
+			}
+			else
+			{
+				resources.SetValueForAllKey(_backgroundResourceKeys, brush);
 			}
 
 			platformCheckBox.RefreshThemeResources();
 		}
+
+		static readonly string[] _backgroundResourceKeys =
+		{
+			"CheckBoxBackgroundUnchecked",
+			"CheckBoxBackgroundUncheckedPointerOver",
+			"CheckBoxBackgroundUncheckedPressed",
+			"CheckBoxBackgroundUncheckedDisabled",
+			"CheckBoxBackgroundChecked",
+			"CheckBoxBackgroundCheckedPointerOver",
+			"CheckBoxBackgroundCheckedPressed",
+			"CheckBoxBackgroundCheckedDisabled",
+			"CheckBoxBackgroundIndeterminate",
+			"CheckBoxBackgroundIndeterminatePointerOver",
+			"CheckBoxBackgroundIndeterminatePressed",
+			"CheckBoxBackgroundIndeterminateDisabled",
+		};
 
 		// ResourceKeys controlling the stroke and the checked fill color of the CheckBox.
 		// https://docs.microsoft.com/en-us/windows/winui/api/microsoft.ui.xaml.controls.checkbox?view=winui-3.0#control-style-and-template
