@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.Maui.Controls.Platform;
 using Microsoft.Maui.Platform;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using WAccessibilityView = Microsoft.UI.Xaml.Automation.Peers.AccessibilityView;
 using WAutomationProperties = Microsoft.UI.Xaml.Automation.AutomationProperties;
@@ -146,7 +147,7 @@ internal partial class ItemFactory(ItemsView view) : IElementFactory
 
 			}
 
-			container ??= new ItemContainer()
+			container ??= new TemplatedItemContainer(_view)
 			{
 				Child = wrapper,
 				VerticalAlignment = VerticalAlignment.Stretch,
@@ -331,6 +332,23 @@ internal partial class ItemFactory(ItemsView view) : IElementFactory
 
 		recyclePool.Clear();
 	}
+}
+
+internal sealed partial class TemplatedItemContainer(WeakReference<ItemsView> view) : ItemContainer
+{
+	internal bool SuppressSupplementaryInvoke =>
+		Child is ElementWrapper { IsHeaderOrFooter: true } &&
+		view.TryGetTarget(out var owner) && owner is SelectableItemsView { IsItemTapEnabled: true };
+
+	protected override AutomationPeer OnCreateAutomationPeer() => new TemplatedItemContainerAutomationPeer(this);
+}
+
+internal sealed partial class TemplatedItemContainerAutomationPeer(ItemContainer owner) : ItemContainerAutomationPeer(owner)
+{
+	protected override object? GetPatternCore(PatternInterface patternInterface) =>
+		patternInterface == PatternInterface.Invoke && Owner is TemplatedItemContainer { SuppressSupplementaryInvoke: true }
+			? null
+			: base.GetPatternCore(patternInterface);
 }
 
 /// <summary>
