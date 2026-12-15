@@ -1,4 +1,4 @@
-﻿#if TEST_FAILS_ON_CATALYST && TEST_FAILS_ON_IOS // Secondary ToolBar still not supported for Shell page of iOS and Catalyst Issue Link: https://github.com/dotnet/maui/issues/30674
+﻿#if TEST_FAILS_ON_CATALYST // Secondary ToolBar still not supported for Shell page of Catalyst Issue Link: https://github.com/dotnet/maui/issues/30674
 using NUnit.Framework;
 using UITest.Appium;
 using UITest.Core;
@@ -24,8 +24,13 @@ public class Issue6127 : _IssuesUITest
 #else
 		App.WaitForElement("PrimaryToolbarIcon");
 #endif
+		App.WaitForMoreButton();
 		App.TapMoreButton();
+#if IOS
+		App.WaitForElement(AppiumQuery.ByAccessibilityId("SecondaryToolbarIcon"));
+#else
 		App.WaitForElement("Coffee");
+#endif
 	}
 }
 #endif
