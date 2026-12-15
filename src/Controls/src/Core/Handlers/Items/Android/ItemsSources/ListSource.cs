@@ -8,6 +8,7 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 	sealed class ListSource : IItemsViewSource, IList
 	{
 		IList _itemsSource;
+		internal IEnumerable OriginalSource { get; }
 
 		public ListSource()
 		{
@@ -16,27 +17,57 @@ namespace Microsoft.Maui.Controls.Handlers.Items
 		public ListSource(IList list)
 		{
 			_itemsSource = list;
+			OriginalSource = list;
+			HasLiveCount = true;
 		}
 
 		public ListSource(IEnumerable<object> enumerable)
 		{
+			OriginalSource = enumerable;
 			_itemsSource = new List<object>(enumerable);
 		}
 
 		public ListSource(IEnumerable enumerable)
 		{
-			_itemsSource = new List<object>();
-
-			if (enumerable == null)
-				return;
-
-			foreach (object item in enumerable)
-			{
-				_itemsSource.Add(item);
-			}
+			OriginalSource = enumerable;
+			Materialize(enumerable);
 		}
 
+		void Materialize(IEnumerable enumerable)
+		{
+			var items = new List<object>();
+			if (enumerable != null)
+				foreach (object item in enumerable)
+					items.Add(item);
+			_itemsSource = items;
+		}
+
+		internal void RefreshMaterializedItems()
+		{
+			if (!HasLiveCount)
+				Materialize(OriginalSource);
+		}
+
+		internal void StageBeforeReorder(int index, object item, bool removed)
+		{
+			var previous = new List<object>(_itemsSource.Count + (removed ? 1 : -1));
+			for (int i = 0; i < _itemsSource.Count; i++)
+				if (removed || i != index)
+					previous.Add(_itemsSource[i]);
+			if (removed)
+				previous.Insert(index, item);
+			_itemsSource = previous;
+		}
+
+		internal void ResumeLiveItems() => _itemsSource = (IList)OriginalSource;
+
 		public int Count => _itemsSource.Count + (HasHeader ? 1 : 0) + (HasFooter ? 1 : 0);
+
+		internal bool WrapsList(object list) => ReferenceEquals(_itemsSource, list);
+
+		internal IList WrappedList => _itemsSource;
+
+		internal bool HasLiveCount { get; }
 
 		public bool HasHeader { get; set; }
 		public bool HasFooter { get; set; }
