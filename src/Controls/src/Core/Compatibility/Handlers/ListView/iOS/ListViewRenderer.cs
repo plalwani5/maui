@@ -1370,9 +1370,17 @@ namespace Microsoft.Maui.Controls.Handlers.Compatibility
 				if (!_uiTableViewController.TryGetTarget(out var uiTableViewController))
 					return;
 
-				var args = new ScrolledEventArgs(scrollView.ContentOffset.X, scrollView.ContentOffset.Y);
 				if (_list.TryGetTarget(out var list))
-					list.SendScrolled(args);
+				{
+					var offset = scrollView.ContentOffset;
+					var y = offset.Y;
+#if IOS
+					// Hide the coordinator's safe-area contribution, not the app's own content inset.
+					if (FormsUITableViewController.IsLargeTitleScrollHost(list, scrollView))
+						y += scrollView.AdjustedContentInset.Top - scrollView.ContentInset.Top;
+#endif
+					list.SendScrolled(new ScrolledEventArgs(offset.X, y));
+				}
 
 				if (_isDragging && scrollView.ContentOffset.Y < 0)
 				{
@@ -1386,9 +1394,15 @@ namespace Microsoft.Maui.Controls.Handlers.Compatibility
 					_isDragging = true;
 				}
 
-				if (_isDragging && scrollView.ContentOffset.Y < -10f && uiTableViewController._usingLargeTitles && DeviceDisplay.MainDisplayInfo.Orientation.IsPortrait())
+				if (_isDragging && uiTableViewController._usingLargeTitles)
 				{
-					uiTableViewController.ForceRefreshing();
+					var refreshOffset = scrollView.ContentOffset.Y;
+#if IOS
+					if (FormsUITableViewController.IsLargeTitleScrollHost(list, scrollView))
+						refreshOffset += scrollView.AdjustedContentInset.Top - scrollView.ContentInset.Top;
+#endif
+					if (refreshOffset < -10f && DeviceDisplay.MainDisplayInfo.Orientation.IsPortrait())
+						uiTableViewController.ForceRefreshing();
 				}
 			}
 
@@ -1739,13 +1753,43 @@ namespace Microsoft.Maui.Controls.Handlers.Compatibility
 
 				EndRefreshing();
 
-				UpdateContentOffset(-1);
+				_list.TryGetTarget(out var list);
+				nfloat offset = -1;
+#if IOS
+				var table = TableView;
+				if (IsLargeTitleScrollHost(list, table))
+				{
+					var appInset = table.ContentInset.Top;
+					// Keep the default resting position; with an app inset, translate the legacy -1 by only UIKit's contribution.
+					offset = appInset == 0 ? -table.AdjustedContentInset.Top : offset - (table.AdjustedContentInset.Top - appInset);
+				}
+#endif
+				UpdateContentOffset(offset);
 
 				_isRefreshing = false;
-				if (_list.TryGetTarget(out var list) && !list.IsPullToRefreshEnabled)
+				if (list is not null && !list.IsPullToRefreshEnabled)
 					RemoveRefresh();
 			}
 		}
+
+#if IOS
+#pragma warning disable CS0618 // Type or member is obsolete
+		internal static bool IsLargeTitleScrollHost(ListView list, UIScrollView scrollView)
+		{
+			if (scrollView.ContentInsetAdjustmentBehavior != UIScrollViewContentInsetAdjustmentBehavior.Always ||
+				list?.Handler?.PlatformView != scrollView)
+				return false;
+
+			for (var parent = list.RealParent; !Application.IsApplicationOrNull(parent); parent = parent.RealParent)
+			{
+				if (parent is ContentPage page)
+					return page.Content is Layout layout && layout.IsLargeTitleScrollHost(list);
+			}
+
+			return false;
+		}
+#pragma warning restore CS0618 // Type or member is obsolete
+#endif
 
 		void StartRefreshing()
 		{
