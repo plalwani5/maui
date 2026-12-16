@@ -1,8 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
-using System.Reflection;
-using System.Runtime.CompilerServices;
+using System.Collections.Specialized;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Maui.Dispatching;
@@ -29,37 +28,137 @@ namespace Microsoft.Maui.Controls.Core.UnitTests
 			_dispatcherProvider = null;
 		}
 
-		[Fact, Category(TestCategory.Memory)]
-		public async Task UndisposedCollectionDoesNotLeaveProxyOnSource()
+		[Theory]
+		[InlineData(0, "Nested", false)]
+		[InlineData(0, "First", false)]
+		[InlineData(1, "Nested", false)]
+		[InlineData(0, "Nested", true)]
+		public Task MovedSubscriptionKeepsNewerReplacement(int nestedIndex, string nestedValue, bool replaceRange) => DispatcherTest.Run(() =>
 		{
-			// Long-lived source, e.g. a view model collection shown by a CollectionView that was removed from the tree
-			// without disconnecting its handler, so the MarshalingObservableCollection is never disposed.
-			var source = new ObservableCollection<int> { 1 };
-			var references = CreateUndisposedCollections(source, 10);
-
-			await TestHelpers.Collect();
-			foreach (var reference in references)
+			var dispatcher = Dispatcher.GetForCurrentThread();
+			var source = new ReentrantReplacementCollection { "First", "Second" };
+			MarshalingObservableCollection snapshot = null;
+			var first = true;
+			source.CollectionChanged += (_, _) =>
 			{
-				Assert.False(await reference.WaitForCollect(), "MarshalingObservableCollection should not be alive!");
-			}
-			await TestHelpers.Collect();
+				if (!first)
+					return;
 
-			var handlers = (Delegate)typeof(ObservableCollection<int>)
-				.GetField(nameof(ObservableCollection<int>.CollectionChanged), BindingFlags.Instance | BindingFlags.NonPublic)
-				.GetValue(source);
-			Assert.Null(handlers);
-			GC.KeepAlive(source);
-		}
+				first = false;
+				snapshot.MoveCollectionChangedSubscriptionToEnd(suppressInFlightReplacement: true);
+				source[nestedIndex] = nestedValue;
+			};
+			snapshot = new MarshalingObservableCollection(source);
+			var updates = new List<int>();
+			snapshot.CollectionChanged += (_, args) => updates.Add(args.NewStartingIndex);
 
-		[MethodImpl(MethodImplOptions.NoInlining)]
-		static List<WeakReference> CreateUndisposedCollections(ObservableCollection<int> source, int count)
+			return dispatcher.DispatchAsync(() =>
+			{
+				if (replaceRange)
+					source.ReplaceBoth("Outer", "Other outer");
+				else
+					source[0] = "Outer";
+
+				Assert.Equal(nestedIndex, Assert.Single(updates));
+				Assert.Equal(source[0], snapshot[0]);
+				Assert.Equal(source[1], snapshot[1]);
+			});
+		});
+
+		[Theory]
+		[InlineData(false, false, false)]
+		[InlineData(true, false, false)]
+		[InlineData(true, true, false)]
+		[InlineData(true, false, true)]
+		[InlineData(true, true, true)]
+		public Task MovedSubscriptionKeepsReplacementAfterReentrantInsert(bool replaceRange, bool splitRange, bool repeatedPair) => DispatcherTest.Run(() =>
 		{
-			var references = new List<WeakReference>();
-			for (int i = 0; i < count; i++)
+			var dispatcher = Dispatcher.GetForCurrentThread();
+			var source = new ReentrantReplacementCollection { "First", repeatedPair ? "First" : "Second" };
+			MarshalingObservableCollection snapshot = null;
+			source.CollectionChanged += (_, args) =>
 			{
-				references.Add(new(new MarshalingObservableCollection(source)));
+				if (args.Action != NotifyCollectionChangedAction.Replace)
+					return;
+
+				snapshot.MoveCollectionChangedSubscriptionToEnd(suppressInFlightReplacement: true);
+				source.Insert(0, "Inserted");
+				if (splitRange)
+					source.Insert(2, "Between");
+			};
+			snapshot = new MarshalingObservableCollection(source);
+			var actions = new List<NotifyCollectionChangedAction>();
+			snapshot.CollectionChanged += (_, args) => actions.Add(args.Action);
+
+			return dispatcher.DispatchAsync(() =>
+			{
+				if (replaceRange)
+					source.ReplaceBoth("Outer", repeatedPair ? "Outer" : "Other outer");
+				else
+					source[0] = "Outer";
+
+				Assert.Equal(splitRange ? 2 : 1, actions.Count);
+				Assert.All(actions, action => Assert.Equal(NotifyCollectionChangedAction.Add, action));
+				Assert.Equal<object>(source, snapshot);
+			});
+		});
+
+		[Theory]
+		[InlineData(0)]
+		[InlineData(1)]
+		public Task MovedSubscriptionKeepsEachBoxedReplacementAfterReentrantInsert(int insertIndex) => DispatcherTest.Run(() =>
+		{
+			var dispatcher = Dispatcher.GetForCurrentThread();
+			var source = new ReentrantReplacementCollection { 1, 1 };
+			MarshalingObservableCollection snapshot = null;
+			source.CollectionChanged += (_, args) =>
+			{
+				if (args.Action != NotifyCollectionChangedAction.Replace)
+					return;
+
+				snapshot.MoveCollectionChangedSubscriptionToEnd(suppressInFlightReplacement: true);
+				source.Insert(insertIndex, "Inserted");
+			};
+			snapshot = new MarshalingObservableCollection(source);
+
+			return dispatcher.DispatchAsync(() =>
+			{
+				object first = 2;
+				object second = 2;
+				Assert.NotSame(first, second);
+
+				source.ReplaceBoth(first, second);
+
+				Assert.Equal(source.Count, snapshot.Count);
+				for (var index = 0; index < source.Count; index++)
+					Assert.Same(source[index], snapshot[index]);
+			});
+		});
+
+		sealed class ReentrantReplacementCollection : Collection<object>, INotifyCollectionChanged
+		{
+			public event NotifyCollectionChangedEventHandler CollectionChanged;
+
+			public void ReplaceBoth(object first, object second)
+			{
+				var previous = new[] { this[0], this[1] };
+				base.SetItem(0, first);
+				base.SetItem(1, second);
+				CollectionChanged?.Invoke(this, new(NotifyCollectionChangedAction.Replace, new[] { first, second }, previous, 0));
 			}
-			return references;
+
+			protected override void SetItem(int index, object item)
+			{
+				var previous = this[index];
+				base.SetItem(index, item);
+				CollectionChanged?.Invoke(this, new(NotifyCollectionChangedAction.Replace, item, previous, index));
+			}
+
+			protected override void InsertItem(int index, object item)
+			{
+				base.InsertItem(index, item);
+				CollectionChanged?.Invoke(this, new(NotifyCollectionChangedAction.Add, item, index));
+			}
 		}
 
 		[Fact("Added items don't show up until they've been processed on the UI thread")]

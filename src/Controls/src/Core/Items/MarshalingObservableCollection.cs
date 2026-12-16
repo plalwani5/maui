@@ -3,6 +3,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Collections.Specialized;
+using System.Runtime.CompilerServices;
 using Microsoft.Maui.Dispatching;
 
 namespace Microsoft.Maui.Controls
@@ -23,11 +24,9 @@ namespace Microsoft.Maui.Controls
 	{
 		readonly IList _internalCollection;
 		readonly IDispatcher _dispatcher;
-		readonly WeakNotifyCollectionChangedProxy _proxy;
+		WeakNotifyCollectionChangedProxy _proxy;
 		readonly NotifyCollectionChangedEventHandler _internalCollectionChanged;
-		// Unsubscribes _proxy from the source when this collection is collected without being disposed; otherwise
-		// a long-lived source that rarely changes would accumulate a dead proxy for every discarded collection.
-		WeakEventProxyFinalizer _proxyFinalizer;
+		NotifyCollectionChangedEventHandler _inFlightReplacement;
 
 		/// <param name="list">The list parameter.</param>
 		public MarshalingObservableCollection(IList list)
@@ -39,7 +38,6 @@ namespace Microsoft.Maui.Controls
 			_dispatcher = Dispatcher.GetForCurrentThread();
 			_internalCollectionChanged = InternalCollectionChanged;
 			_proxy = new WeakNotifyCollectionChangedProxy(incc, _internalCollectionChanged);
-			WeakEventProxyFinalizer.Track(ref _proxyFinalizer, _proxy);
 
 			foreach (var item in _internalCollection)
 			{
@@ -136,6 +134,135 @@ namespace Microsoft.Maui.Controls
 			OnCollectionChanged(args);
 		}
 
+		void ApplyInFlightReplacement(object sender, NotifyCollectionChangedEventArgs args)
+		{
+			_dispatcher.DispatchIfRequired(() =>
+			{
+				var start = args.NewStartingIndex;
+				var count = args.NewItems.Count;
+				if (start < 0)
+					return;
+
+				Dictionary<(object Before, object After), (int Remaining, int First, List<int> Additional)> displacedRows = null;
+				for (var n = 0; n < count; n++)
+				{
+					var index = start + n;
+					var before = args.OldItems[n];
+					var after = args.NewItems[n];
+					// A reentrant change may already have published a newer value, including
+					// the original value. Do not overwrite it with the retired event's value.
+					if (!TryApplyReplacement(index, before, after)
+						&& Count == _internalCollection.Count && !SameItem(before, after))
+					{
+						if (count == 1)
+						{
+							var shiftedIndex = FindDisplacedRow(before, after);
+							TryApplyReplacement(shiftedIndex, before, after);
+						}
+						else
+						{
+							displacedRows ??= new(ReplacementComparer.Instance);
+							var pair = (before, after);
+							displacedRows.TryGetValue(pair, out var matches);
+							displacedRows[pair] = (matches.Remaining + 1, -1, null);
+						}
+					}
+				}
+
+				if (displacedRows != null && Count == _internalCollection.Count)
+					ApplyDisplacedRows(displacedRows);
+			});
+		}
+
+		int FindDisplacedRow(object before, object after)
+		{
+			var match = -1;
+			for (int i = 0; i < Count; i++)
+			{
+				if (!MatchesReplacement(i, before, after))
+					continue;
+				if (match >= 0)
+					return -1;
+				match = i;
+			}
+			return match;
+		}
+
+		void ApplyDisplacedRows(Dictionary<(object Before, object After), (int Remaining, int First, List<int> Additional)> rows)
+		{
+			// Direct matches are already applied. More discrepancies than remaining
+			// occurrences of a pair means we cannot identify its displaced rows.
+			for (int i = 0; i < Count && i < _internalCollection.Count; i++)
+			{
+				var before = this[i];
+				var after = _internalCollection[i];
+				var pair = (before, after);
+				if (rows.TryGetValue(pair, out var matches) && matches.Remaining >= 0)
+				{
+					if (matches.Remaining == 0)
+						rows[pair] = (-1, -1, null);
+					else if (matches.First < 0)
+						rows[pair] = (matches.Remaining - 1, i, null);
+					else
+					{
+						(matches.Additional ??= new()).Add(i);
+						rows[pair] = (matches.Remaining - 1, matches.First, matches.Additional);
+					}
+				}
+			}
+
+			foreach (var entry in rows)
+			{
+				var pair = entry.Key;
+				var matches = entry.Value;
+				if (matches.First < 0)
+					continue;
+
+				TryApplyReplacement(matches.First, pair.Before, pair.After);
+				if (matches.Additional != null)
+				{
+					foreach (var index in matches.Additional)
+						TryApplyReplacement(index, pair.Before, pair.After);
+				}
+			}
+		}
+
+		bool TryApplyReplacement(int index, object before, object after)
+		{
+			if ((uint)index < (uint)Count && (uint)index < (uint)_internalCollection.Count && SameItem(before, this[index]))
+			{
+				var current = _internalCollection[index];
+				if (SameItem(after, current))
+				{
+					this[index] = current;
+					return true;
+				}
+			}
+
+			return false;
+		}
+
+		bool MatchesReplacement(int index, object before, object after) =>
+			(uint)index < (uint)Count && (uint)index < (uint)_internalCollection.Count
+				&& SameItem(before, this[index]) && SameItem(after, _internalCollection[index]);
+
+		static bool SameItem(object expected, object actual) =>
+			ReferenceEquals(expected, actual) || (expected is ValueType && expected.Equals(actual));
+
+		sealed class ReplacementComparer : IEqualityComparer<(object Before, object After)>
+		{
+			internal static readonly ReplacementComparer Instance = new();
+
+			public bool Equals((object Before, object After) x, (object Before, object After) y) =>
+				SameItem(x.Before, y.Before) && SameItem(x.After, y.After);
+
+			public int GetHashCode((object Before, object After) row) =>
+				unchecked(ItemHashCode(row.Before) * 397 ^ ItemHashCode(row.After));
+
+			static int ItemHashCode(object item) =>
+				item is ValueType ? item.GetHashCode() : RuntimeHelpers.GetHashCode(item);
+		}
+
 		void Add(NotifyCollectionChangedEventArgs args)
 		{
 			var startIndex = args.NewStartingIndex;
@@ -164,10 +291,17 @@ namespace Microsoft.Maui.Controls
 			OnCollectionChanged(args);
 		}
 
+		internal void MoveCollectionChangedSubscriptionToEnd(bool suppressInFlightReplacement)
+		{
+			if (suppressInFlightReplacement)
+				_proxy = _proxy.MoveToEnd(_inFlightReplacement ??= ApplyInFlightReplacement);
+			else
+				_proxy.Subscribe((INotifyCollectionChanged)_internalCollection, _internalCollectionChanged);
+		}
+
 		internal void Dispose()
 		{
 			_proxy.Unsubscribe();
-			WeakEventProxyFinalizer.Untrack(_proxyFinalizer, _proxy);
 		}
 	}
 }
